@@ -63,6 +63,7 @@ type
     procedure CMMouseEnter(var Message: TMessage); message CM_MOUSEENTER;
     procedure WMEraseBkgnd(var Message: TWMEraseBkgnd); message WM_ERASEBKGND;
     procedure WMMouseHWheel(var Message: TMessage); message WM_MOUSEHWHEEL;
+    procedure WMNCHitTest(var Message: TWMNCHitTest); message WM_NCHITTEST;
   public
     constructor CreateInternal(AOwnerBox: TFluiScrollBox);
   end;
@@ -76,6 +77,7 @@ type
     procedure CMMouseEnter(var Message: TMessage); message CM_MOUSEENTER;
     procedure WMEraseBkgnd(var Message: TWMEraseBkgnd); message WM_ERASEBKGND;
     procedure WMMouseHWheel(var Message: TMessage); message WM_MOUSEHWHEEL;
+    procedure WMNCHitTest(var Message: TWMNCHitTest); message WM_NCHITTEST;
   public
     constructor CreateInternal(AOwnerBox: TFluiScrollBox);
     procedure ApplyRoundClipRegion;
@@ -102,6 +104,7 @@ type
     procedure CMMouseLeave(var Message: TMessage); message CM_MOUSELEAVE;
     procedure WMEraseBkgnd(var Message: TWMEraseBkgnd); message WM_ERASEBKGND;
     procedure WMMouseHWheel(var Message: TMessage); message WM_MOUSEHWHEEL;
+    procedure WMNCHitTest(var Message: TWMNCHitTest); message WM_NCHITTEST;
   public
     constructor CreateInternal(AOwnerBox: TFluiScrollBox;
       AOrientation: TFluiScrollOrientation);
@@ -210,6 +213,7 @@ type
     procedure HandleHorizontalWheel(AWheelDelta: SmallInt);
   protected
     procedure Loaded; override;
+    procedure SetParent(AParent: TWinControl); override;
     procedure CreateWnd; override;
     procedure Paint; override;
     procedure Resize; override;
@@ -401,6 +405,14 @@ begin
     inherited;
 end;
 
+procedure TFluiScrollContent.WMNCHitTest(var Message: TWMNCHitTest);
+begin
+  if (FOwnerBox <> nil) and (csDesigning in FOwnerBox.ComponentState) then
+    Message.Result := HTTRANSPARENT
+  else
+    inherited;
+end;
+
 { TFluiScrollViewport }
 
 constructor TFluiScrollViewport.CreateInternal(AOwnerBox: TFluiScrollBox);
@@ -468,6 +480,14 @@ begin
     FOwnerBox.HandleHorizontalWheel(SmallInt(HiWord(Message.WParam)));
     Message.Result := 0;
   end
+  else
+    inherited;
+end;
+
+procedure TFluiScrollViewport.WMNCHitTest(var Message: TWMNCHitTest);
+begin
+  if (FOwnerBox <> nil) and (csDesigning in FOwnerBox.ComponentState) then
+    Message.Result := HTTRANSPARENT
   else
     inherited;
 end;
@@ -881,6 +901,14 @@ begin
     inherited;
 end;
 
+procedure TFluiCustomScrollBar.WMNCHitTest(var Message: TWMNCHitTest);
+begin
+  if (FOwnerBox <> nil) and (csDesigning in FOwnerBox.ComponentState) then
+    Message.Result := HTTRANSPARENT
+  else
+    inherited;
+end;
+
 { TFluiScrollBox }
 
 constructor TFluiScrollBox.Create(AOwner: TComponent);
@@ -976,6 +1004,13 @@ begin
   if not (csDesigning in ComponentState) then
     MigrateDirectChildrenToContent;
   UpdateScrollBounds;
+  LayoutInternalControls;
+  Invalidate;
+end;
+
+procedure TFluiScrollBox.SetParent(AParent: TWinControl);
+begin
+  inherited SetParent(AParent);
   LayoutInternalControls;
   Invalidate;
 end;
@@ -1526,6 +1561,19 @@ begin
 
   FUpdatingLayout := True;
   try
+    // In Design-Time keep internal helper controls hidden so the user can
+    // click, select, drag and drop children directly anywhere on TFluiScrollBox.
+    if csDesigning in ComponentState then
+    begin
+      FViewport.Visible := False;
+      FVertBar.Visible := False;
+      FHorzBar.Visible := False;
+      Exit;
+    end;
+
+    if not FViewport.Visible then
+      FViewport.Visible := True;
+
     LInset := GetInnerBorderInset;
     LInnerW := Max(1, Width - LInset * 2);
     LInnerH := Max(1, Height - LInset * 2);
@@ -1914,6 +1962,9 @@ var
   LHalfBorder: Single;
   LShadowAccentPen: TGPPen;
   LAccentAlpha: Byte;
+  LDesignTrackR, LDesignThumbR: TGPRectF;
+  LDesignPath: TGPGraphicsPath;
+  LDesignInset: Single;
 begin
   // 1. Fill full rect with exact parent surface color (ZERO gray corner artifacts!)
   LParentSurf := GetParentSurfaceColor;
@@ -1989,6 +2040,95 @@ begin
         );
       finally
         LFillBrush.Free;
+      end;
+    end;
+
+    // 3c. Design-Time subtle scrollbar preview directly on TFluiScrollBox canvas
+    //     (so FViewport/FVertBar/FHorzBar stay hidden and never block form dragging)
+    if (csDesigning in ComponentState) and (FScrollBars <> fsbNone) then
+    begin
+      LDesignInset := GetInnerBorderInset + FScrollBarPadding;
+      if (FScrollBars in [fsbVertical, fsbBoth]) and (Height > LDesignInset * 2 + 24) then
+      begin
+        LDesignTrackR := MakeRect(
+          Width - LDesignInset - FScrollBarWidth,
+          LDesignInset + Min(FRounding * 0.35, 6.0),
+          FScrollBarWidth,
+          Max(16.0, Height - LDesignInset * 2.0 - Min(FRounding * 0.7, 12.0))
+        );
+        if FScrollBarTrackVisible then
+        begin
+          LDesignPath := CreateRoundedRectPath(LDesignTrackR, Min(FScrollBarRounding, FScrollBarWidth * 0.5));
+          try
+            LFillBrush := TGPSolidBrush.Create(ColorToGDIP(FScrollBarTrackColor, 180));
+            try
+              LGraphics.FillPath(LFillBrush, LDesignPath);
+            finally
+              LFillBrush.Free;
+            end;
+          finally
+            LDesignPath.Free;
+          end;
+        end;
+        LDesignThumbR := MakeRect(
+          LDesignTrackR.X,
+          LDesignTrackR.Y + 2.0,
+          LDesignTrackR.Width,
+          Max(24.0, LDesignTrackR.Height * 0.38)
+        );
+        LDesignPath := CreateRoundedRectPath(LDesignThumbR, Min(FScrollBarRounding, FScrollBarWidth * 0.5));
+        try
+          LFillBrush := TGPSolidBrush.Create(ColorToGDIP(FScrollBarThumbColor, 220));
+          try
+            LGraphics.FillPath(LFillBrush, LDesignPath);
+          finally
+            LFillBrush.Free;
+          end;
+        finally
+          LDesignPath.Free;
+        end;
+      end;
+
+      if (FScrollBars in [fsbHorizontal, fsbBoth]) and (Width > LDesignInset * 2 + 24) then
+      begin
+        LDesignTrackR := MakeRect(
+          LDesignInset + Min(FRounding * 0.35, 6.0),
+          Height - LDesignInset - FScrollBarWidth,
+          Max(16.0, Width - LDesignInset * 2.0 - Min(FRounding * 0.7, 12.0) -
+            Ord(FScrollBars = fsbBoth) * (FScrollBarWidth + FScrollBarPadding)),
+          FScrollBarWidth
+        );
+        if FScrollBarTrackVisible then
+        begin
+          LDesignPath := CreateRoundedRectPath(LDesignTrackR, Min(FScrollBarRounding, FScrollBarWidth * 0.5));
+          try
+            LFillBrush := TGPSolidBrush.Create(ColorToGDIP(FScrollBarTrackColor, 180));
+            try
+              LGraphics.FillPath(LFillBrush, LDesignPath);
+            finally
+              LFillBrush.Free;
+            end;
+          finally
+            LDesignPath.Free;
+          end;
+        end;
+        LDesignThumbR := MakeRect(
+          LDesignTrackR.X + 2.0,
+          LDesignTrackR.Y,
+          Max(24.0, LDesignTrackR.Width * 0.38),
+          LDesignTrackR.Height
+        );
+        LDesignPath := CreateRoundedRectPath(LDesignThumbR, Min(FScrollBarRounding, FScrollBarWidth * 0.5));
+        try
+          LFillBrush := TGPSolidBrush.Create(ColorToGDIP(FScrollBarThumbColor, 220));
+          try
+            LGraphics.FillPath(LFillBrush, LDesignPath);
+          finally
+            LFillBrush.Free;
+          end;
+        finally
+          LDesignPath.Free;
+        end;
       end;
     end;
 
